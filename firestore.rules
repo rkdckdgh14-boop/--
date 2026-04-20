@@ -1,0 +1,88 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Default-deny catch-all
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Helper functions
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isUser(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isAdmin() {
+      return isSignedIn() && 
+        (get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin' ||
+         request.auth.token.email == 'rkdckdgh14@gmail.com' && request.auth.token.email_verified == true);
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    // --- Users Collection ---
+    match /users/{userId} {
+      allow read: if isSignedIn() && (isUser(userId) || isAdmin());
+      allow create: if isUser(userId) && 
+                      incoming().role == 'user' &&
+                      incoming().uid == userId &&
+                      incoming().email is string &&
+                      incoming().createdAt == request.time;
+      allow update: if isUser(userId) && 
+                      incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'updatedAt']) &&
+                      incoming().updatedAt == request.time;
+      allow write: if isAdmin(); // Admin can override
+    }
+
+    // --- Reservations Collection ---
+    function isValidReservation(data) {
+      return data.name is string && data.name.size() > 0 && data.name.size() <= 100 &&
+             data.contact is string && data.contact.size() > 0 && data.contact.size() <= 50 &&
+             data.address is string && data.address.size() > 0 && data.address.size() <= 500 &&
+             data.serviceType in ['regular', 'move-in', 'move-out', 'routine'] &&
+             data.date is string && data.time is string &&
+             data.status in ['pending', 'confirmed', 'completed', 'cancelled'] &&
+             data.createdAt == request.time;
+    }
+
+    match /reservations/{reservationId} {
+      allow read: if isSignedIn() && (resource.data.userId == request.auth.uid || isAdmin());
+      
+      allow create: if isSignedIn() && 
+                      isValidId(reservationId) &&
+                      isValidReservation(incoming()) &&
+                      incoming().userId == request.auth.uid;
+
+      allow update: if isSignedIn() && (
+        // User cancelling their own
+        (resource.data.userId == request.auth.uid && 
+         incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']) &&
+         incoming().status == 'cancelled' &&
+         incoming().updatedAt == request.time) ||
+        // Admin managing
+        (isAdmin() && 
+         incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']) &&
+         incoming().updatedAt == request.time)
+      );
+
+      allow delete: if isAdmin();
+      
+      // List query enforcement
+      allow list: if isSignedIn() && (resource.data.userId == request.auth.uid || isAdmin());
+    }
+  }
+}
